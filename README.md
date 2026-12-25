@@ -96,6 +96,7 @@ export SIP_PASS='secret'
 | `-exit` | `false` | выйти после `-msg` и/или `-call` |
 | `-radio-reconn` | `false` | переподключать поток радио при обрыве |
 | `-radio-timeout` | `10s` | с `-radio-reconn`: сколько ждать данных до перезапуска |
+| `-expires` | `300` | срок регистрации в секундах, обновление на половине срока |
 | `-auto-answer` | `false` | отвечать на звонки автоматически |
 
 ## Примеры
@@ -312,6 +313,7 @@ Console commands:
 | `-exit` | `false` | exit after `-msg` and/or `-call` |
 | `-radio-reconn` | `false` | reconnect the radio stream when it drops |
 | `-radio-timeout` | `10s` | with `-radio-reconn`: time without data before a restart |
+| `-expires` | `300` | registration lifetime in seconds, refreshed at half of it |
 | `-auto-answer` | `false` | answer calls automatically |
 
 ## Examples

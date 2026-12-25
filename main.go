@@ -146,12 +146,17 @@ func register(expires int) {
 	request("REGISTER", "sip:"+*domain, "<"+me()+">;tag="+regTag, "<"+me()+">", regID, seq, nil,
 		[]string{"Expires: " + strconv.Itoa(expires)}, "", func(r *Msg) {
 			if c := r.Status(); c == 200 {
-				log.Printf("registration: OK (expires=%d)", expires)
+				got := expires
+				if expires > 0 {
+					got = granted(r, expires)
+					scheduleRefresh(got)
+				}
+				log.Printf("registration: OK (expires=%d)", got)
 				if expires > 0 {
 					registrationOK(r)
 					startup()
 				}
-			} else if c >= 300 {
+			} else if c >= 300 && !(expires > 0 && tooBrief(r)) {
 				log.Print("registration: ", r.Start)
 				registrationLost()
 				if *exitAfter && !*reconn && !started {
@@ -494,7 +499,7 @@ func timers() {
 	}
 	checkConnection(now)
 	if *reg && now.After(regNext) {
-		register(300)
+		register(*expiresSec)
 	}
 }
 
@@ -515,6 +520,9 @@ func main() {
 	}
 	if *exitAfter && *msgTo == "" && *callTo == "" {
 		log.Fatal("-exit requires -msg or -call")
+	}
+	if *expiresSec < 1 {
+		log.Fatal("invalid -expires")
 	}
 	if *pass == "" {
 		*pass = os.Getenv("SIP_PASS")

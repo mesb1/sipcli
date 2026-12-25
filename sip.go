@@ -46,7 +46,7 @@ func (m *Msg) Get(k string) string {
 	return ""
 }
 
-// Status возвращает 0 для запросов.
+// Status returns 0 for requests.
 func (m *Msg) Status() int {
 	f := strings.Fields(m.Start)
 	if f[0] != "SIP/2.0" {
@@ -74,7 +74,7 @@ func (m *Msg) Branch() string {
 	return ""
 }
 
-// uri извлекает адрес из заголовка вида "Name" <sip:a@b>;tag=x
+// uri extracts the address from a header like "Name" <sip:a@b>;tag=x
 func uri(h string) string {
 	if i := strings.IndexByte(h, '<'); i >= 0 {
 		if j := strings.IndexByte(h[i:], '>'); j > 0 {
@@ -107,14 +107,14 @@ var paramRe = regexp.MustCompile(`(\w+)=(?:"([^"]*)"|([^,\s]+))`)
 
 func md5hex(s string) string { h := md5.Sum([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// digest строит значение (Proxy-)Authorization (MD5, с qop=auth или без).
+// digest builds a (Proxy-)Authorization value (MD5, with or without qop=auth).
 func digest(challenge, user, pass, method, ruri string) (string, error) {
 	p := map[string]string{}
 	for _, s := range paramRe.FindAllStringSubmatch(challenge, -1) {
 		p[strings.ToLower(s[1])] = s[2] + s[3]
 	}
 	if a := p["algorithm"]; a != "" && !strings.EqualFold(a, "MD5") {
-		return "", fmt.Errorf("алгоритм %s не поддерживается", a)
+		return "", fmt.Errorf("algorithm %s is not supported", a)
 	}
 	ha1 := md5hex(user + ":" + p["realm"] + ":" + pass)
 	ha2 := md5hex(method + ":" + ruri)

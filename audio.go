@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// virtualDevices создаёт "SIP Speaker" и "SIP Mic". Возвращает функцию очистки.
+// virtualDevices creates "SIP Speaker" and "SIP Mic" and returns a cleanup function.
 func virtualDevices() (func(), error) {
 	var ids []string
 	clean := func() {

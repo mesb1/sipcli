@@ -1,6 +1,6 @@
 package main
 
-// Автодозвон (-recall) и восстановление после потери связи (-reconn).
+// Redialling (-recall) and recovery after a connection loss (-reconn).
 
 import (
 	"flag"
@@ -12,19 +12,19 @@ import (
 )
 
 var (
-	recall     = flag.Bool("recall", false, "перезванивать, если звонок не состоялся или прерван не вами")
-	reconn     = flag.Bool("reconn", false, "восстанавливать регистрацию и звонок после потери связи")
-	retryDelay = flag.Duration("retry-delay", 5*time.Second, "пауза перед повтором")
-	retryMax   = flag.Int("retry-max", 0, "максимум повторов подряд (0 = без ограничения)")
-	rtpTimeout = flag.Duration("rtp-timeout", 20*time.Second, "с -reconn: считать связь потерянной без RTP дольше этого")
+	recall     = flag.Bool("recall", false, "redial if the call failed or was ended by anyone but you")
+	reconn     = flag.Bool("reconn", false, "restore registration and the call after a connection loss")
+	retryDelay = flag.Duration("retry-delay", 5*time.Second, "pause before a retry")
+	retryMax   = flag.Int("retry-max", 0, "maximum consecutive retries (0 = unlimited)")
+	rtpTimeout = flag.Duration("rtp-timeout", 20*time.Second, "with -reconn: treat the call as lost after this long without RTP")
 )
 
 type cause int
 
 const (
-	byUser cause = iota // отбой или выход по команде
-	byPeer              // собеседник положил трубку или отклонил вызов
-	lost                // потеря связи
+	byUser cause = iota // hangup or quit by the user
+	byPeer              // the peer hung up or rejected the call
+	lost                // connection lost
 )
 
 var (
@@ -36,17 +36,17 @@ var (
 
 func scheduleRedial(to string) {
 	if *retryMax > 0 && attempts >= *retryMax {
-		log.Print("лимит повторов исчерпан")
+		log.Print("retry limit reached")
 		return
 	}
 	attempts++
 	redialTo, redialAt = to, time.Now().Add(*retryDelay)
-	log.Printf("повторный звонок %s через %s (попытка %d), отмена: hangup", to, *retryDelay, attempts)
+	log.Printf("redialling %s in %s (attempt %d), type hangup to cancel", to, *retryDelay, attempts)
 }
 
 func checkConnection(now time.Time) {
 	if *reconn && call != nil && call.up && call.media.Idle() > *rtpTimeout {
-		terminate("пропал поток RTP", lost)
+		terminate("RTP stream lost", lost)
 	}
 	if redialTo != "" && call == nil && now.After(redialAt) && (!*reg || registered) {
 		dial(redialTo)
@@ -65,7 +65,7 @@ var (
 	rportRe    = regexp.MustCompile(`;rport=(\d+)`)
 )
 
-// registrationOK замечает смену нашего адреса (по received/rport) и перерегистрируется.
+// registrationOK detects an address change (received/rport) and re-registers.
 func registrationOK(r *Msg) {
 	registered = true
 	if !*reconn {
@@ -83,11 +83,11 @@ func registrationOK(r *Msg) {
 	}
 	if a := net.JoinHostPort(ip, port); a != contactAddr {
 		contactAddr, regNext = a, time.Now().Add(time.Second)
-		log.Print("новый адрес: ", a)
+		log.Print("new address: ", a)
 	}
 }
 
-// refreshAddr вызывается перед REGISTER: локальный IP мог измениться.
+// refreshAddr runs before REGISTER: the local IP may have changed.
 func refreshAddr() time.Duration {
 	if !*reconn {
 		return 2 * time.Minute
@@ -95,5 +95,5 @@ func refreshAddr() time.Duration {
 	if ip := localIP(); *stunSrv == "" && !registered && (!ip.IsLoopback() || srvAddr.IP.IsLoopback()) {
 		contactAddr = net.JoinHostPort(ip.String(), strconv.Itoa(conn.LocalAddr().(*net.UDPAddr).Port))
 	}
-	return 30 * time.Second // чаще обновляемся, чтобы быстрее заметить обрыв
+	return 30 * time.Second // refresh more often to notice a loss sooner
 }

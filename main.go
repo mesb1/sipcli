@@ -16,38 +16,38 @@ import (
 )
 
 var (
-	server  = flag.String("server", "", "SIP-сервер host[:port]")
-	user    = flag.String("user", "", "номер/логин")
-	authU   = flag.String("auth-user", "", "логин для авторизации, если отличается")
-	pass    = flag.String("password", "", "пароль (лучше через переменную SIP_PASS)")
-	domain  = flag.String("domain", "", "SIP-домен (по умолчанию хост сервера)")
-	port    = flag.Int("sip-port", 0, "локальный SIP-порт (0 = любой)")
-	stunSrv = flag.String("stun", "", "STUN-сервер host:port")
-	ports   = flag.String("rtp-ports", "10000-10100", "диапазон RTP-портов")
-	prefs   = flag.String("codecs", "g722,pcma,pcmu", "кодеки по приоритету")
-	reg     = flag.Bool("register", true, "регистрироваться на сервере")
-	callTo  = flag.String("call", "", "сразу после запуска позвонить на номер или sip:user@host")
-	autoAns = flag.Bool("auto-answer", false, "сразу отвечать на входящие звонки")
-	virtual = flag.Bool("virtual-device", false, "стать звуковой картой (SIP Speaker / SIP Mic)")
-	mic     = flag.String("mic", "", "источник PulseAudio (без -virtual-device)")
-	speaker = flag.String("speaker", "", "выход PulseAudio (без -virtual-device)")
-	radio   = flag.String("radio", "", "URL интернет-радио: слать его в звонок вместо микрофона (нужен ffmpeg)")
+	server  = flag.String("server", "", "SIP server host[:port]")
+	user    = flag.String("user", "", "extension/login")
+	authU   = flag.String("auth-user", "", "authentication login, if different")
+	pass    = flag.String("password", "", "password (prefer the SIP_PASS variable)")
+	domain  = flag.String("domain", "", "SIP domain (default: server host)")
+	port    = flag.Int("sip-port", 0, "local SIP port (0 = any)")
+	stunSrv = flag.String("stun", "", "STUN server host:port")
+	ports   = flag.String("rtp-ports", "10000-10100", "RTP port range")
+	prefs   = flag.String("codecs", "g722,pcma,pcmu", "codecs in order of priority")
+	reg     = flag.Bool("register", true, "register with the server")
+	callTo  = flag.String("call", "", "call a number or sip:user@host right after start")
+	autoAns = flag.Bool("auto-answer", false, "answer incoming calls automatically")
+	virtual = flag.Bool("virtual-device", false, "act as a sound card (SIP Speaker / SIP Mic)")
+	mic     = flag.String("mic", "", "PulseAudio source (without -virtual-device)")
+	speaker = flag.String("speaker", "", "PulseAudio sink (without -virtual-device)")
+	radio   = flag.String("radio", "", "internet radio URL sent into the call instead of the microphone (needs ffmpeg)")
 )
 
 type Call struct {
-	id, local, remote, target string // Call-ID, From/To нашей и их стороны, Contact
+	id, local, remote, target string // Call-ID, local and remote From/To, Contact
 	routes                    []string
 	cseq                      int
 	out, up                   bool
-	invite                    *Msg   // входящий INVITE
-	branch                    string // исходящий INVITE
-	ack, ok                   []byte // наш ACK / наш 200 OK
+	invite                    *Msg   // incoming INVITE
+	branch                    string // outgoing INVITE
+	ack, ok                   []byte // our ACK / our 200 OK
 	okSent, okNext            time.Time
 	media                     *Media
 	codec                     Codec
 	sdp                       string
 	cancelled                 bool
-	dialed                    string // что набирали, для повтора
+	dialed                    string // dialed string, for redial
 }
 
 type tx struct {
@@ -74,13 +74,13 @@ var (
 
 func send(b []byte) {
 	if _, err := conn.WriteToUDP(b, srvAddr); err != nil {
-		log.Print("отправка: ", err)
+		log.Print("send: ", err)
 	}
 }
 
 func me() string { return "sip:" + *user + "@" + *domain }
 
-// request отправляет запрос с повторами и отвечает на 401/407.
+// request sends a request with retransmissions and handles 401/407.
 func request(method, ruri, from, to, id string, seq *int, routes []string, extra []string, body string, on func(*Msg)) string {
 	*seq++
 	branch := "z9hG4bK" + token()
@@ -138,30 +138,25 @@ func authorized(h []string) bool {
 	return false
 }
 
-// startCall выполняет -call один раз.
-func startCall() {
-	if n := *callTo; n != "" {
-		*callTo = ""
-		dial(n)
-	}
-}
-
 func register(expires int) {
 	regNext = time.Now().Add(refreshAddr())
 	seq := new(int)
 	*seq = regSeq
-	regSeq += 2 // второй номер нужен для повтора с авторизацией
+	regSeq += 2 // the second number is for the authenticated retry
 	request("REGISTER", "sip:"+*domain, "<"+me()+">;tag="+regTag, "<"+me()+">", regID, seq, nil,
 		[]string{"Expires: " + strconv.Itoa(expires)}, "", func(r *Msg) {
 			if c := r.Status(); c == 200 {
-				log.Printf("регистрация: OK (expires=%d)", expires)
+				log.Printf("registration: OK (expires=%d)", expires)
 				if expires > 0 {
 					registrationOK(r)
-					startCall()
+					startup()
 				}
 			} else if c >= 300 {
-				log.Print("регистрация: ", r.Start)
+				log.Print("registration: ", r.Start)
 				registrationLost()
+				if *exitAfter && !*reconn && !started {
+					started, msgFailed = true, true
+				}
 			}
 		})
 }
@@ -201,7 +196,7 @@ func makeSDP(a *net.UDPAddr, list []Codec) string {
 		time.Now().Unix(), a.IP, a.IP, a.Port, pts, maps)
 }
 
-// readSDP возвращает адрес собеседника и первый общий кодек в нашем порядке.
+// readSDP returns the peer address and the first common codec in our order.
 func readSDP(s string) (*net.UDPAddr, Codec, error) {
 	var ip string
 	var p int
@@ -229,7 +224,7 @@ func readSDP(s string) (*net.UDPAddr, Codec, error) {
 			return a, c, nil
 		}
 	}
-	return nil, Codec{}, fmt.Errorf("нет общего кодека или неверный SDP")
+	return nil, Codec{}, fmt.Errorf("no common codec or invalid SDP")
 }
 
 func endCall(why string, by cause) {
@@ -244,7 +239,7 @@ func endCall(why string, by cause) {
 		call.media.Close()
 	}
 	call = nil
-	log.Print("звонок завершён: ", why)
+	log.Print("call ended: ", why)
 	if again != "" {
 		scheduleRedial(again)
 	}
@@ -252,17 +247,17 @@ func endCall(why string, by cause) {
 
 func startMedia() {
 	if err := call.media.Start(call.codec, *mic, *speaker, *radio); err != nil {
-		log.Print("аудио: ", err)
+		log.Print("audio: ", err)
 		hangup()
 		return
 	}
-	call.up, attempts = true, 0
-	log.Printf("разговор, кодек %s", call.codec.Name)
+	call.up, attempts, connected = true, 0, true
+	log.Printf("call established, codec %s", call.codec.Name)
 }
 
 func dial(num string) {
 	if call != nil {
-		log.Print("уже есть звонок")
+		log.Print("already in a call")
 		return
 	}
 	redialTo = ""
@@ -317,10 +312,10 @@ func invited(c *Call, r *Msg) {
 	}
 	c.ack = build("ACK "+c.target+" SIP/2.0", h, "")
 	send(c.ack)
-	if call != c || c.cancelled { // ответили уже после отмены
+	if call != c || c.cancelled { // answered after we cancelled
 		request("BYE", c.target, c.local, c.remote, c.id, &c.cseq, c.routes, nil, "", func(*Msg) {})
 		if call == c {
-			endCall("отменён", byUser)
+			endCall("cancelled", byUser)
 		}
 		return
 	}
@@ -359,7 +354,7 @@ func reply(req *Msg, code int, reason, tag, body string) []byte {
 func answer() {
 	c := call
 	if c == nil || c.out || c.ok != nil {
-		log.Print("нет входящего звонка")
+		log.Print("no incoming call")
 		return
 	}
 	a, codec, err := readSDP(c.invite.Body)
@@ -382,8 +377,8 @@ func answer() {
 }
 
 func hangup() {
-	redialTo = "" // отменяем запланированный повтор
-	terminate("отбой", byUser)
+	redialTo = "" // cancel a scheduled redial
+	terminate("hung up", byUser)
 }
 
 func terminate(why string, by cause) {
@@ -415,7 +410,7 @@ func handle(m *Msg) {
 			}
 			t.on(m)
 		} else if method == "INVITE" && m.Status() == 200 && call != nil && call.id == m.Get("call-id") {
-			send(call.ack) // повтор 200 OK
+			send(call.ack) // retransmitted 200 OK
 		}
 		return
 	}
@@ -423,7 +418,7 @@ func handle(m *Msg) {
 	switch m.Method() {
 	case "INVITE":
 		switch {
-		case same && call.ok != nil: // повтор или re-INVITE
+		case same && call.ok != nil: // retransmission or re-INVITE
 			if a, _, err := readSDP(m.Body); err == nil {
 				call.media.SetRemote(a)
 			}
@@ -437,7 +432,7 @@ func handle(m *Msg) {
 			call = &Call{id: m.Get("call-id"), invite: m, local: m.Get("to") + ";tag=" + tag, remote: m.Get("from"),
 				target: uri(m.Get("contact")), routes: m.H["record-route"]}
 			reply(m, 180, "Ringing", tag, "")
-			log.Printf("входящий от %s: answer / hangup", m.Get("from"))
+			log.Printf("incoming call from %s: answer / hangup", m.Get("from"))
 			if *autoAns {
 				answer()
 			}
@@ -449,13 +444,13 @@ func handle(m *Msg) {
 	case "BYE":
 		reply(m, 200, "OK", "", "")
 		if same {
-			endCall("собеседник положил трубку", byPeer)
+			endCall("remote side hung up", byPeer)
 		}
 	case "CANCEL":
 		reply(m, 200, "OK", "", "")
 		if same && !call.out && call.ok == nil {
 			reply(call.invite, 487, "Request Terminated", strings.SplitN(call.local, "tag=", 2)[1], "")
-			endCall("вызов отменён", byPeer)
+			endCall("call cancelled by caller", byPeer)
 		}
 	case "MESSAGE":
 		gotMessage(m)
@@ -471,12 +466,12 @@ func timers() {
 	for k, t := range txs {
 		if now.After(t.expire) {
 			delete(txs, k)
-			log.Print("таймаут: сервер не отвечает")
-			if strings.HasSuffix(k, "REGISTER") {
-				registrationLost()
+			log.Print("timeout: server not responding")
+			if strings.HasSuffix(k, "REGISTER") || strings.HasSuffix(k, "MESSAGE") {
+				t.on(&Msg{Start: "SIP/2.0 408 Request Timeout", H: map[string][]string{}})
 			}
 			if call != nil && call.branch != "" && strings.HasPrefix(k, call.branch) {
-				endCall("таймаут", lost)
+				endCall("timeout", lost)
 			}
 		} else if now.After(t.next) {
 			send(t.data)
@@ -504,11 +499,22 @@ func timers() {
 }
 
 func main() {
+	status := 0
+	defer func() { os.Exit(status) }() // runs last, after the devices are removed
 	log.SetFlags(log.Ltime)
 	flag.Parse()
 	if *server == "" || *user == "" {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if (*msgTo == "") != (*msgText == "") {
+		log.Fatal("-msg and -msg-to must be used together")
+	}
+	if len(*msgText) > maxMessage {
+		log.Fatalf("-msg is longer than %d bytes", maxMessage)
+	}
+	if *exitAfter && *msgTo == "" && *callTo == "" {
+		log.Fatal("-exit requires -msg or -call")
 	}
 	if *pass == "" {
 		*pass = os.Getenv("SIP_PASS")
@@ -524,12 +530,12 @@ func main() {
 		log.Fatal(err)
 	}
 	if _, err := fmt.Sscanf(*ports, "%d-%d", &rtpLo, &rtpHi); err != nil || rtpLo < 1 || rtpHi > 65535 || rtpLo > rtpHi {
-		log.Fatal("неверный -rtp-ports")
+		log.Fatal("invalid -rtp-ports")
 	}
 	for _, n := range strings.Split(*prefs, ",") {
 		c, ok := codecs[strings.ToLower(strings.TrimSpace(n))]
 		if !ok {
-			log.Fatal("неизвестный кодек: ", n)
+			log.Fatal("unknown codec: ", n)
 		}
 		enabled = append(enabled, c)
 	}
@@ -540,18 +546,21 @@ func main() {
 	if *stunSrv != "" {
 		if a, err := stun(conn, *stunSrv); err == nil {
 			contactAddr = a.String()
-			log.Print("STUN: внешний SIP-адрес ", contactAddr)
+			log.Print("STUN: public SIP address ", contactAddr)
 		} else {
 			log.Print(err)
 		}
 	}
 	if *radio != "" {
 		if *virtual {
-			log.Fatal("-radio и -virtual-device несовместимы")
+			log.Fatal("-radio and -virtual-device cannot be combined")
 		}
 		if _, err := exec.LookPath("ffmpeg"); err != nil {
-			log.Fatal("для -radio установите ffmpeg")
+			log.Fatal("install ffmpeg to use -radio")
 		}
+	}
+	if *radioReconn && *radio == "" {
+		log.Fatal("-radio-reconn requires -radio")
 	}
 	if *virtual {
 		clean, err := virtualDevices()
@@ -560,7 +569,7 @@ func main() {
 		}
 		defer clean()
 		*mic, *speaker = "sip_speaker.monitor", "sip_mic_sink"
-		log.Print("устройства созданы: выход SIP_Speaker, микрофон SIP_Mic")
+		log.Print("devices created: output SIP_Speaker, microphone SIP_Mic")
 	}
 
 	msgs, lines := make(chan *Msg, 32), make(chan string)
@@ -571,7 +580,7 @@ func main() {
 			if err != nil {
 				return
 			}
-			if !from.IP.Equal(srvAddr.IP) { // принимаем SIP только от своего сервера
+			if !from.IP.Equal(srvAddr.IP) { // accept SIP only from our server
 				continue
 			}
 			if m, ok := parse(buf[:n]); ok {
@@ -588,7 +597,7 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	tick := time.NewTicker(100 * time.Millisecond)
-	log.Print("команды: call <номер>, answer, hangup, msg <номер> <текст>, quit")
+	log.Print("commands: call <number>, answer, hangup, msg <number> <text>, quit")
 
 	quit := func() {
 		hangup()
@@ -605,15 +614,23 @@ func main() {
 		}
 	}
 	if !*reg {
-		startCall() // с регистрацией звоним после её успеха
+		startup() // with registration: once it succeeds
 	}
 	for {
+		if finished() {
+			status = exitCode()
+			quit()
+			return
+		}
 		select {
 		case m := <-msgs:
 			handle(m)
 		case <-tick.C:
 			timers()
 		case <-sig:
+			if *exitAfter {
+				status = exitCode()
+			}
 			quit()
 			return
 		case l := <-lines:
@@ -621,7 +638,7 @@ func main() {
 			switch {
 			case len(f) >= 3 && f[0] == "msg":
 				rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "msg"))
-				sendMessage(f[1], strings.TrimSpace(strings.TrimPrefix(rest, f[1])))
+				sendMessage(f[1], strings.TrimSpace(strings.TrimPrefix(rest, f[1])), nil)
 			case len(f) == 2 && f[0] == "call":
 				attempts = 0
 				dial(f[1])
@@ -633,7 +650,7 @@ func main() {
 				quit()
 				return
 			default:
-				log.Print("команды: call <номер>, answer, hangup, msg <номер> <текст>, quit")
+				log.Print("commands: call <number>, answer, hangup, msg <number> <text>, quit")
 			}
 		}
 	}

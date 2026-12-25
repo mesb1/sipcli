@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"log"
@@ -20,12 +21,12 @@ import (
 type Codec struct {
 	Name string
 	PT   byte
-	Rate int // частота звука (в SDP у G722 всё равно 8000)
+	Rate int // audio sample rate (G722 is still 8000 in SDP)
 }
 
 var codecs = map[string]Codec{"pcmu": {"PCMU", 0, 8000}, "pcma": {"PCMA", 8, 8000}, "g722": {"G722", 9, 16000}}
 
-// G.711 по алгоритму из ITU-T.
+// G.711 as defined by ITU-T.
 func ulawEnc(s int16) byte {
 	v, sign := int(s), 0
 	if v < 0 {
@@ -86,9 +87,10 @@ type Media struct {
 	done   chan struct{}
 	procs  []*exec.Cmd
 	lastRx time.Time
+	radio  *radioSource
 }
 
-// Idle возвращает время с последнего принятого RTP-пакета.
+// Idle returns the time since the last received RTP packet.
 func (m *Media) Idle() time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -97,8 +99,8 @@ func (m *Media) Idle() time.Duration {
 
 func (m *Media) SetRemote(a *net.UDPAddr) { m.mu.Lock(); m.remote = a; m.mu.Unlock() }
 
-// Start запускает источник и приёмник звука и обмен RTP.
-// При заданном radio звуковая карта не используется: входящий звук отбрасывается.
+// Start launches the audio source and sink and the RTP exchange.
+// With radio set no sound card is used and incoming audio is discarded.
 func (m *Media) Start(c Codec, mic, speaker, radio string) error {
 	rate := strconv.Itoa(c.Rate)
 	args := func(dev string) []string {
@@ -108,29 +110,38 @@ func (m *Media) Start(c Codec, mic, speaker, radio string) error {
 		}
 		return a
 	}
-	var rec *exec.Cmd
 	var spk io.Writer = io.Discard
-	if radio != "" {
+	var out io.Reader
+	var cmds []*exec.Cmd
+	var err error
+	ffmpeg := func(ctx context.Context) *exec.Cmd {
 		a := []string{"-nostdin", "-loglevel", "error"}
 		if strings.HasPrefix(radio, "http://") || strings.HasPrefix(radio, "https://") {
 			a = append(a, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
 		}
-		rec = exec.Command("ffmpeg", append(a, "-i", radio, "-vn", "-ac", "1", "-ar", rate, "-f", "s16le", "pipe:1")...)
-		rec.Stderr = os.Stderr
-	} else {
-		rec = exec.Command("parec", args(mic)...)
+		cmd := exec.CommandContext(ctx, "ffmpeg", append(a, "-i", radio, "-vn", "-ac", "1", "-ar", rate, "-f", "s16le", "pipe:1")...)
+		cmd.Stderr = os.Stderr
+		return cmd
 	}
-	out, err := rec.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	cmds := []*exec.Cmd{rec}
-	if radio == "" {
-		play := exec.Command("pacat", args(speaker)...)
+	switch {
+	case radio != "" && *radioReconn:
+		m.radio = newRadioSource(c.Rate/50*2, ffmpeg)
+		out = m.radio
+	case radio != "":
+		rec := ffmpeg(context.Background())
+		if out, err = rec.StdoutPipe(); err != nil {
+			return err
+		}
+		cmds = append(cmds, rec)
+	default:
+		rec, play := exec.Command("parec", args(mic)...), exec.Command("pacat", args(speaker)...)
+		if out, err = rec.StdoutPipe(); err != nil {
+			return err
+		}
 		if spk, err = play.StdinPipe(); err != nil {
 			return err
 		}
-		cmds = append(cmds, play)
+		cmds = append(cmds, rec, play)
 	}
 	for _, p := range cmds {
 		if err := p.Start(); err != nil {
@@ -147,7 +158,7 @@ func (m *Media) Start(c Codec, mic, speaker, radio string) error {
 
 func (m *Media) send(c Codec, mic io.Reader, pace bool) {
 	enc := g722.NewEncoder(64000, 0)
-	raw := make([]byte, c.Rate/50*2) // 20 мс
+	raw := make([]byte, c.Rate/50*2) // 20 ms
 	pcm := make([]int16, c.Rate/50)
 	pkt := make([]byte, 12+160)
 	seq, ts, ssrc := uint16(mrand.Uint32()), mrand.Uint32(), mrand.Uint32()
@@ -156,15 +167,15 @@ func (m *Media) send(c Codec, mic io.Reader, pace bool) {
 	for {
 		if _, err := io.ReadFull(mic, raw); err != nil {
 			select {
-			case <-m.done: // звонок уже закрыт
+			case <-m.done: // the call is already closed
 			default:
-				log.Print("источник звука завершился: ", err)
+				log.Print("audio source ended: ", err)
 			}
 			return
 		}
-		if pace { // ffmpeg отдаёт данные быстрее реального времени
+		if pace { // ffmpeg delivers faster than real time
 			if time.Since(next) > 200*time.Millisecond {
-				next = time.Now() // после паузы не догоняем пачкой
+				next = time.Now() // after a pause, do not catch up in a burst
 			}
 			time.Sleep(time.Until(next))
 			next = next.Add(20 * time.Millisecond)
@@ -221,19 +232,19 @@ func (m *Media) recv(c Codec) {
 		m.mu.Lock()
 		if !got {
 			got = true
-			m.remote = from // symmetric RTP: помогает при NAT
-			log.Printf("RTP: получаем поток от %s", from)
+			m.remote = from // symmetric RTP: helps with NAT
+			log.Printf("RTP: receiving stream from %s", from)
 		}
 		m.lastRx = time.Now()
 		m.jitter[seq] = append([]byte{}, buf[off:end]...)
-		if len(m.jitter) > 12 { // переполнение или скачок номеров
+		if len(m.jitter) > 12 { // overflow or sequence jump
 			m.jitter, m.play = map[uint16][]byte{seq: m.jitter[seq]}, false
 		}
 		m.mu.Unlock()
 	}
 }
 
-// playout: простой jitter buffer, старт после 3 пакетов.
+// playout: a simple jitter buffer that starts after 3 packets.
 func (m *Media) playout(c Codec, spk io.Writer) {
 	dec := g722.NewDecoder(64000, 0)
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -262,7 +273,7 @@ func (m *Media) playout(c Codec, spk io.Writer) {
 			m.play = len(m.jitter) > 0
 		}
 		m.mu.Unlock()
-		pcm := make([]int16, c.Rate/50) // тишина, если пакета нет
+		pcm := make([]int16, c.Rate/50) // silence if the packet is missing
 		if p != nil {
 			if c.PT == 9 {
 				pcm = make([]int16, len(p)*2)
@@ -291,6 +302,9 @@ func (m *Media) playout(c Codec, spk io.Writer) {
 func (m *Media) Close() {
 	close(m.done)
 	m.conn.Close()
+	if m.radio != nil {
+		m.radio.Close()
+	}
 	for _, p := range m.procs {
 		p.Process.Kill()
 		p.Wait()

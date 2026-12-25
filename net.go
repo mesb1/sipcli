@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// stun выполняет Binding Request на том же сокете, что будет использоваться дальше.
-// Вызывать до запуска цикла чтения.
+// stun sends a Binding Request on the socket that will be used afterwards.
+// Call it before the read loop starts.
 func stun(c *net.UDPConn, server string) (*net.UDPAddr, error) {
 	srv, err := net.ResolveUDPAddr("udp4", server)
 	if err != nil {
@@ -54,14 +54,14 @@ func stun(c *net.UDPConn, server string) (*net.UDPAddr, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("STUN %s не ответил", server)
+	return nil, fmt.Errorf("STUN %s did not respond", server)
 }
 
-// listenRTP занимает свободный чётный порт из диапазона.
+// listenRTP binds a free even port from the range.
 func listenRTP(lo, hi int) (*net.UDPConn, error) {
 	first := (lo + 1) &^ 1
 	if first > hi {
-		return nil, fmt.Errorf("в диапазоне %d-%d нет чётных портов", lo, hi)
+		return nil, fmt.Errorf("no even ports in range %d-%d", lo, hi)
 	}
 	count := (hi-first)/2 + 1
 	start := mrand.Intn(count)
@@ -71,5 +71,5 @@ func listenRTP(lo, hi int) (*net.UDPConn, error) {
 			return c, nil
 		}
 	}
-	return nil, fmt.Errorf("все порты %d-%d заняты", lo, hi)
+	return nil, fmt.Errorf("all ports %d-%d are busy", lo, hi)
 }

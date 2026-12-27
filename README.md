@@ -78,6 +78,7 @@ export SIP_PASS='secret'
 | `-auth-user` | = `-user` | логин для авторизации |
 | `-password` | `$SIP_PASS` | пароль (переменная окружения безопаснее) |
 | `-domain` | хост сервера | SIP-домен |
+| `-local-ip` | выбирает ОС | локальный IPv4-адрес для SIP, RTP и STUN |
 | `-sip-port` | любой | локальный SIP-порт |
 | `-register` | `true` | регистрироваться на сервере |
 | `-stun` | выключен | STUN-сервер `host:port` |
@@ -295,6 +296,7 @@ Console commands:
 | `-auth-user` | = `-user` | authentication login |
 | `-password` | `$SIP_PASS` | password (the environment variable is safer) |
 | `-domain` | server host | SIP domain |
+| `-local-ip` | chosen by OS | local IPv4 address for SIP, RTP and STUN |
 | `-sip-port` | any | local SIP port |
 | `-register` | `true` | register with the server |
 | `-stun` | off | STUN server `host:port` |

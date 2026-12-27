@@ -183,6 +183,9 @@ func newMedia() (*Media, *net.UDPAddr, error) {
 }
 
 func localIP() net.IP {
+	if bindIP != nil {
+		return bindIP
+	}
 	c, err := net.DialUDP("udp4", nil, srvAddr)
 	if err != nil {
 		return net.IPv4(127, 0, 0, 1)
@@ -521,6 +524,7 @@ func main() {
 	if *exitAfter && *msgTo == "" && *callTo == "" {
 		log.Fatal("-exit requires -msg or -call")
 	}
+	parseLocalIP()
 	if *expiresSec < 1 {
 		log.Fatal("invalid -expires")
 	}
@@ -547,7 +551,7 @@ func main() {
 		}
 		enabled = append(enabled, c)
 	}
-	if conn, err = net.ListenUDP("udp4", &net.UDPAddr{Port: *port}); err != nil {
+	if conn, err = net.ListenUDP("udp4", &net.UDPAddr{IP: bindIP, Port: *port}); err != nil {
 		log.Fatal(err)
 	}
 	contactAddr = net.JoinHostPort(localIP().String(), strconv.Itoa(conn.LocalAddr().(*net.UDPAddr).Port))

@@ -66,10 +66,10 @@ func listenRTP(lo, hi int) (*net.UDPConn, error) {
 	count := (hi-first)/2 + 1
 	start := mrand.Intn(count)
 	for i := 0; i < count; i++ {
-		c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: first + (start+i)%count*2})
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: bindIP, Port: first + (start+i)%count*2})
 		if err == nil {
 			return c, nil
 		}
 	}
-	return nil, fmt.Errorf("all ports %d-%d are busy", lo, hi)
+	return nil, fmt.Errorf("cannot bind any port in %d-%d (busy, or -local-ip is gone)", lo, hi)
 }
